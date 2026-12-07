@@ -1,0 +1,34 @@
+# Unified patches intentionally contain a single space on blank context lines.
+labs/01-streaming-chat/changes.patch -whitespace
+labs/01-execution-options/changes.patch -whitespace
+labs/02-persistence/changes.patch -whitespace
+labs/02-ux/changes.patch -whitespace
+labs/02-steering/changes.patch -whitespace
+labs/02-compaction/changes.patch -whitespace
+labs/03-artifacts/changes.patch -whitespace
+labs/04-work-progress/changes.patch -whitespace
+
+labs/coding-workspace/changes.patch -whitespace
+
+labs/local-tool-approval/changes.patch -whitespace
+# Preserve the exact final blank lines emitted by these raw npm command logs.
+labs/local-tool-approval/evidence/test-types.txt -whitespace
+labs/local-tool-approval/evidence/final-review/type-tests.log -whitespace
+
+labs/approval-budget/changes.patch -whitespace
+labs/approval-budget/evidence/types.txt -whitespace
+labs/approval-budget/evidence/commit-review/type-tests.log -whitespace
+labs/unified-approval-ux/changes.patch -whitespace
+labs/unified-approval-ux/evidence/types.log -whitespace
+labs/unified-approval-ux/evidence/commit-review/types.log -whitespace
+labs/unified-approval-ux/evidence/approval-browser-initial.log -whitespace
+
+labs/mcp-readonly/changes.patch -whitespace
+# Preserve raw validation command output only in this lab's evidence directory.
+labs/mcp-readonly/evidence/*.log -whitespace
+
+# Raw final-review logs are preserved without trimming their command output.
+labs/mcp-readonly/evidence/commit-review/*.log -whitespace
+
+# Preserve raw lifecycle audit output; scope is limited to MCP evidence logs.
+labs/mcp-readonly/evidence/**/*.log -whitespace

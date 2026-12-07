@@ -1,0 +1,36 @@
+/* Each lesson keeps an identical local copy of the shared theme. */
+:root {
+  --surface: #242424;
+  --sidebar: #1e1e1e;
+  --composer: #303030;
+  --panel: #2b2b2b;
+  --popover: #2c2c2c;
+  --message: #343434;
+  --control: #323232;
+  --control-hover: #414141;
+  --selection: #363636;
+  --divider: #333;
+  --border: #484848;
+  --panel-border: #505050;
+  --text: #ececec;
+  --muted: #a5a5a5;
+  --secondary-text: #aaa;
+  --status-text: #999;
+  --link: #8abaff;
+  --accent: #448fff;
+  --send: #2975e7;
+  --send-hover: #438cff;
+  --error-text: #ffb5aa;
+  --file-review-border: #444;
+  --snapshot-border: #c9d6cf;
+  --local-action-border: #777;
+  --skill-border: #666;
+  --foundation-border: #c9d4ce;
+  --delegation-border: #b8cac3;
+  --mcp-border: #d2ded7;
+
+  font: 15px system-ui, -apple-system, sans-serif;
+  color: var(--text);
+  background: var(--surface);
+  color-scheme: dark;
+}

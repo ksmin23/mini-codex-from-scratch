@@ -1,0 +1,110 @@
+"""SQLite is the durable boundary: commit before remote work or UI acknowledgement."""
+import json
+import sqlite3
+from pathlib import Path
+from uuid import uuid4
+
+
+class Store:
+    def __init__(self, home=None):
+        if home is not None:
+            directory = Path(home).expanduser()
+            directory.mkdir(parents=True, exist_ok=True)
+            path = str(directory / 'mini-codex.sqlite3')
+        else:
+            path = ':memory:'  # Explicitly isolated unit tests; server always supplies a home.
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA busy_timeout=3000')
+        version = self.db.execute('PRAGMA user_version').fetchone()[0]
+        if version not in (0, 1):
+            raise sqlite3.DatabaseError('unsupported schema version')
+        self.db.executescript('''
+        CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id), data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+          request_id TEXT NOT NULL, session_id TEXT, turn_id TEXT, data TEXT NOT NULL, UNIQUE(conversation_id,request_id), UNIQUE(id,conversation_id));
+        CREATE UNIQUE INDEX IF NOT EXISTS remote_turn ON runs(session_id,turn_id) WHERE session_id IS NOT NULL AND turn_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+          run_id TEXT NOT NULL REFERENCES runs(id), sequence INTEGER NOT NULL, submission_key TEXT NOT NULL UNIQUE, data TEXT NOT NULL,
+          UNIQUE(conversation_id,sequence), FOREIGN KEY(run_id,conversation_id) REFERENCES runs(id,conversation_id));
+        CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT REFERENCES projects(id),
+          conversation_id TEXT REFERENCES conversations(id));
+        INSERT OR IGNORE INTO workspace VALUES(1,NULL,NULL);
+        PRAGMA user_version=1;
+        ''')
+
+    def load(self):
+        try:
+            conversations = {r['id']: json.loads(r['data']) for r in self.db.execute('SELECT * FROM conversations')}
+            runs = {r['id']: json.loads(r['data']) for r in self.db.execute('SELECT * FROM runs')}
+            for cid, c in conversations.items():
+                if c['id'] != cid or not isinstance(c['runs'], list) or not {'project_id','title','updated_at','revision'} <= c.keys():
+                    raise ValueError()
+            for rid, row in runs.items():
+                if row['id'] != rid or rid not in conversations[row['conversation_id']]['runs']:
+                    raise ValueError()
+            return conversations, runs
+        except (ValueError, KeyError, TypeError):
+            raise sqlite3.DatabaseError('invalid stored state') from None
+
+    def save(self, conversation, run=None, message=None):
+        with self.db:
+            self._save(conversation, run, message)
+
+    def _save(self, conversation, run=None, message=None):
+        self.db.execute('INSERT INTO conversations VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
+                        (conversation['id'], conversation['project_id'], json.dumps(conversation)))
+        if run:
+            self.db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,turn_id=excluded.turn_id,data=excluded.data',
+                            (run['id'], run['conversation_id'], run['request_id'], run['session_id'], run['turn_id'], json.dumps(run)))
+            # Actual refs and delivery are independent of incorporation evidence.
+            rows = self.messages(run['conversation_id'], run['id'])
+            for row in rows:
+                if row['intent'] == 'initial':
+                    row.update(actual_run_id=run['id'] if run['submission_state'] == 'submitted' else None, actual_session_id=run['session_id'], actual_turn_id=run['turn_id'],
+                               delivery_state=run['submission_state'], delivery_checked_at=run['last_checked_at'])
+                    self.db.execute('UPDATE messages SET data=? WHERE id=?', (json.dumps(row), row['id']))
+        if message:
+            self._message(message)
+
+    def _message(self, message):
+        self.db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?)',
+                        (message['id'], message['conversation_id'], message['run_id'], message['sequence'],
+                         message['submission_key'], json.dumps(message)))
+
+    def add_message(self, message):
+        """Insert an immutable logical message before dispatch."""
+        with self.db:
+            self._message(message)
+
+    def update_message(self, conversation, message, run=None):
+        # Message state, revision and optional raced Turn mapping commit atomically.
+        with self.db:
+            self._save(conversation, run)
+            self.db.execute('UPDATE messages SET data=? WHERE id=?', (json.dumps(message), message['id']))
+
+    def messages(self, cid, rid=None):
+        query = 'SELECT data FROM messages WHERE conversation_id=?' + (' AND run_id=?' if rid else '') + ' ORDER BY sequence'
+        return [json.loads(r[0]) for r in self.db.execute(query, (cid, rid) if rid else (cid,))]
+
+    def project(self, name):
+        project = {'id': str(uuid4()), 'name': name}
+        with self.db:
+            self.db.execute('INSERT INTO projects VALUES(?,?)', tuple(project.values()))
+        return project
+
+    def projects(self):
+        return [dict(r) for r in self.db.execute('SELECT * FROM projects ORDER BY rowid')]
+
+    def selection(self):
+        return dict(self.db.execute('SELECT project_id,conversation_id FROM workspace WHERE id=1').fetchone())
+
+    def select(self, project_id, conversation_id):
+        with self.db:
+            self.db.execute('UPDATE workspace SET project_id=?,conversation_id=? WHERE id=1', (project_id,conversation_id))
+
+    def close(self):
+        self.db.close()

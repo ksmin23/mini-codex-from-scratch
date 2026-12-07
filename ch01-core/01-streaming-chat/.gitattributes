@@ -1,0 +1,2 @@
+# Unified patches intentionally contain a single space on blank context lines.
+labs/01-streaming-chat/changes.patch -whitespace

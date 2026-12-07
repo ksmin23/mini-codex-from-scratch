@@ -1,0 +1,151 @@
+import { test as base, expect, type APIRequestContext } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createConnection } from 'node:net';
+import { expectRenderedAnswer, labels, openChat, send } from '../e2e/helpers';
+import { readFileSync } from 'node:fs';
+
+const API = 'http://127.0.0.1:8765/api';
+async function listening() {
+  return new Promise<boolean>(resolve => {
+    const socket = createConnection({ host: '127.0.0.1', port: 8765 });
+    socket.setTimeout(1000);
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('error', () => { socket.destroy(); resolve(false); });
+    socket.once('timeout', () => { socket.destroy(); resolve(true); });
+  });
+}
+class Backend {
+  private child?: ChildProcess;
+  constructor(readonly config: string, readonly request: APIRequestContext) {}
+  async start(toml = '', home = join(this.config, '..', 'data')) {
+    if (await listening()) throw new Error('Port 8765 is occupied; refusing to reuse or stop an existing server.');
+    await writeFile(this.config, toml);
+    this.child = spawn('python3', [
+      'backend/src/mini_codex_backend/server.py', '--fixture', '--config', this.config], {
+      detached: process.platform !== 'win32', stdio: 'ignore',
+      env: { ...process.env, OPENAI_API_KEY: '', MINI_CODEX_SQLITE_HOME: home, MINI_CODEX_MODEL: 'fixture-test-model', MINI_CODEX_REQUEST_TIMEOUT_SECONDS: '45' },
+    });
+    this.child.on('error', () => {}); // Poll below reports startup failure without raw credential-bearing logs.
+    await expect.poll(async () => {
+      if (this.child?.exitCode != null || this.child?.signalCode != null || !this.child?.pid) return false;
+      try { return [200, 503].includes((await this.request.get(API + '/health')).status()); }
+      catch { return false; }
+    }).toBe(true);
+  }
+  async stop() {
+    const child = this.child;
+    if (!child?.pid) return;
+    if (child.exitCode == null && child.signalCode == null) {
+      if (process.platform === 'win32') child.kill();
+      else process.kill(-child.pid, 'SIGINT'); // Only the process group created by this fixture.
+      await expect.poll(() => child.exitCode != null || child.signalCode != null).toBe(true);
+    }
+    this.child = undefined;
+    await expect.poll(listening).toBe(false);
+  }
+}
+const test = base.extend<{ backend: Backend }>({
+  backend: async ({ request }, use) => {
+    const dir = await mkdtemp(join(tmpdir(), 'mini-codex-lifecycle-'));
+    const backend = new Backend(join(dir, 'config.toml'), request);
+    try { await use(backend); }
+    finally { await backend.stop(); await rm(dir, { recursive: true, force: true }); }
+  },
+});
+
+test('LAB01-05: invalid config blocks UI, is redacted, and restart repairs it', async ({ page, backend, request }, info) => {
+  const locale = info.project.use.locale!;
+  const t = labels(locale);
+  await backend.start('model = ["SECRET_CONFIG_CANARY"]\n');
+  await openChat(page, locale);
+  await expect(page.getByRole('alert')).toContainText(t.configInvalid);
+  await expect(page.getByRole('alert')).toContainText(backend.config);
+  await expect(page.getByRole('alert')).toContainText('model');
+  await expect(page.locator('body')).not.toContainText('SECRET_CONFIG_CANARY');
+  await expect(page.locator('textarea')).toBeDisabled();
+  await expect(page.getByRole('button', { name: t.send, exact: true })).toBeDisabled();
+  expect((await request.post(API + '/conversations', { data: {} })).status()).toBe(503);
+  await backend.stop();
+  await backend.start();
+  await page.reload(); // Settings are loaded at backend startup; the app re-queries on reconnect.
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await send(page, '설정 복구 후 질문', locale);
+  await expect(page.locator('article').getByRole('status')).toContainText(t.completed);
+});
+
+test('LAB01-06: tab close restores active Run; actual backend restart preserves saved chat', async ({ page, context, backend, request }, info) => {
+  const locale = info.project.use.locale!;
+  const t = labels(locale);
+  await backend.start();
+  await openChat(page, locale);
+  await send(page, '/markdown-stop', locale);
+  await expect(page.locator('article pre')).toContainText('    return "');
+  const rid = (await page.locator('article').getAttribute('data-run-id'))!;
+  const cid = await page.evaluate(() => localStorage.getItem('mini-codex-conversation'));
+  await page.close();
+  const restored = await context.newPage();
+  await restored.goto('/');
+  const row = restored.locator(`article[data-run-id="${rid}"]`);
+  await expect(row.getByRole('status')).toContainText(t.running);
+  expect(await restored.evaluate(() => localStorage.getItem('mini-codex-conversation'))).toBe(cid);
+  await row.getByRole('button', { name: t.stop, exact: true }).click();
+  await expect(row.getByRole('status')).toContainText(t.cancelled);
+  expect((await (await request.get(`${API}/runs/${rid}`)).json()).status).toBe('cancelled');
+  await backend.stop();
+  await backend.start();
+  await restored.reload();
+  await expect(restored.getByRole('alert')).toHaveCount(0);
+  await expect(restored.locator('article')).toHaveCount(1);
+  await expect(restored.locator('article').getByRole('status')).toContainText(t.cancelled);
+  expect((await request.get(`${API}/runs/${rid}`)).status()).toBe(200);
+  await restored.getByRole('button', { name: t.newChat, exact: true }).click();
+  await send(restored, '재시작 후 새 대화', locale);
+  await expect(restored.locator('article').getByRole('status')).toContainText(t.completed);
+  expect(await restored.evaluate(() => localStorage.getItem('mini-codex-conversation'))).not.toBe(cid);
+  await expectRenderedAnswer(restored.locator('.answer'), readFileSync('examples/markdown/answer.md', 'utf8'), locale);
+});
+
+test('LAB02-03: backend restart preserves project, selected chat, options and interrupted output', async ({page,context,backend,request},info)=>{
+  const locale=info.project.use.locale!; const t=labels(locale);
+  await backend.start(); await openChat(page,locale);
+  await page.getByRole('textbox',{name:t.projectName,exact:true}).fill('Restart project');
+  await page.getByRole('button',{name:t.createProject,exact:true}).click();
+  await send(page,'/markdown-stop',locale);
+  await expect(page.locator('article pre')).toContainText('    return "');
+  const cid=await page.evaluate(()=>localStorage.getItem('mini-codex-conversation'));
+  const original=await (await request.get(`${API}/conversations/${cid}`)).json();
+  await backend.stop(); await backend.start();
+  // A fresh context proves selection comes from SQLite, not browser localStorage.
+  const fresh=await context.browser()!.newContext({locale});
+  try {
+    const restored=await fresh.newPage(); await restored.goto('/');
+    await expect(restored.locator('article')).toHaveCount(1);
+    await expect(restored.locator('article').getByRole('status')).toContainText(t.failed);
+    await expect(restored.getByRole('alert')).toHaveText(t.fixtureInterrupted);
+    await expect(restored.getByRole('combobox',{name:t.project,exact:true})).toHaveValue(original.project_id);
+    const snap=await (await request.get(`${API}/conversations/${cid}`)).json();
+    expect(snap.runs[0].id).toBe(original.runs[0].id);
+    expect(snap.runs[0].text).toBe(original.runs[0].text);
+    expect(snap.runs[0].settings).toEqual(original.runs[0].settings);
+    expect(snap.messages[0].submission_key).toBe(original.messages[0].submission_key);
+    await send(restored,'후속 요청',locale);
+    await expect(restored.locator('article').last().getByRole('status')).toContainText(t.completed);
+  } finally { await fresh.close(); }
+});
+
+test('LAB02-04: invalid storage directory blocks writes and recovers with a valid path', async({page,backend,request},info)=>{
+  const locale=info.project.use.locale!; const t=labels(locale);
+  await backend.start('',backend.config);
+  await openChat(page,locale);
+  await expect(page.getByRole('alert')).toContainText('sqlite_home');
+  await expect(page.getByRole('alert')).toContainText(t.configInvalid);
+  await expect(page.locator('textarea')).toBeDisabled();
+  expect((await request.post(API+'/conversations',{data:{}})).status()).toBe(503);
+  await backend.stop(); await backend.start(); await page.reload();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await send(page,'storage repaired',locale);
+  await expect(page.locator('article').getByRole('status')).toContainText(t.completed);
+});

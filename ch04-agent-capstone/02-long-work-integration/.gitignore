@@ -1,0 +1,21 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/schemas/
+.venv/
+__pycache__/
+.env
+.env.*
+!.env.example
+
+# Local browser test reports, traces and failure screenshots
+test-results/
+playwright-report/
+
+# Local conversation databases
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Atomic validation-ledger temporary files (not evidence)
+labs/persistent-goals/evidence/**/.ledger-*.tmp

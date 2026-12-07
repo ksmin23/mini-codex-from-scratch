@@ -1,0 +1,66 @@
+"""Small, explicit Codex-compatible configuration subset; never echo raw values."""
+from dataclasses import dataclass, asdict
+from pathlib import Path
+import os
+import re
+import tomllib
+from .options import validate_options
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Settings:
+    model: str = 'gpt-6-astra'
+    request_timeout_seconds: float = 45
+    model_reasoning_effort: str | None = None
+    service_tier: str = 'auto'
+
+    def public(self):
+        return asdict(self)
+
+
+def load_settings(path, model=None, timeout=None, env=None, effort=None, tier=None):
+    env = os.environ if env is None else env
+    try:
+        data = tomllib.loads(path.read_text()) if path.exists() else {}
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        # TOML parser messages can quote user values. Only expose safe position data.
+        position = re.search(r'\(at line (\d+), column (\d+)\)', str(exc))
+        location = f' (line {position[1]}, column {position[2]})' if position else ''
+        raise ConfigError(f'{path}: invalid TOML or unreadable file' + location) from None
+    if set(data) - {'model', 'model_reasoning_effort', 'service_tier', 'mini_codex'}:
+        raise ConfigError(f'{path}: unsupported top-level setting')
+    mini = data.get('mini_codex', {})
+    if not isinstance(mini, dict) or set(mini) - {'request_timeout_seconds'}:
+        raise ConfigError(f'{path}: mini_codex: unsupported setting or table type')
+    # Validate file values even when a higher-precedence source overrides them.
+    def checked(m, t, e, tier):
+        try:
+            validate_options(m, e, tier)
+        except ValueError as exc:
+            raise ConfigError(f'{path}: {exc}') from None
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 3600:
+            raise ConfigError(f'{path}: mini_codex.request_timeout_seconds: expected number in (0, 3600]')
+        return Settings(m, t, e, tier)
+    base = checked(data.get('model', Settings.model),
+                   mini.get('request_timeout_seconds', Settings.request_timeout_seconds),
+                   data.get('model_reasoning_effort'), data.get('service_tier', 'auto'))
+    t = timeout if timeout is not None else env.get('MINI_CODEX_REQUEST_TIMEOUT_SECONDS', base.request_timeout_seconds)
+    try:
+        if isinstance(t, str):
+            t = float(t)
+    except ValueError:
+        raise ConfigError(f'{path}: mini_codex.request_timeout_seconds: invalid numeric override') from None
+    return checked(model if model is not None else env.get('MINI_CODEX_MODEL', base.model), t,
+                   effort if effort is not None else env.get('MINI_CODEX_REASONING_EFFORT', base.model_reasoning_effort),
+                   tier if tier is not None else env.get('MINI_CODEX_SERVICE_TIER', base.service_tier))
+
+
+def api_key():
+    from dotenv import dotenv_values
+    return os.environ.get('OPENAI_API_KEY') or dotenv_values(ROOT / '.env.local').get('OPENAI_API_KEY')

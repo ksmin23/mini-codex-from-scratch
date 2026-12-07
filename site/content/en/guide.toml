@@ -1,0 +1,42 @@
+name = "English"
+title = "Build Mini-Codex with Codex"
+description = "A hands-on guide to building a desktop agent with the OpenAI Agents API."
+preview_stage_count = 21
+stages_from_repo = false
+setup_guide = "Set up your workspace"
+desktop_guide = "Run the desktop app"
+appendix = "Appendix"
+chapter_desktop_link = "Run the completed chapter app"
+final_desktop_link = "Run the completed app"
+previous_guide = "Previous lesson"
+start_app = "Starting folder"
+first_start_hint = "Copy the shared starter once and use the same personal working folder throughout the course."
+continue_hint = "Continue in the same working folder. Copy the starting folder only if you are joining at this lesson."
+readme_start = "Starting point and preparation"
+reference_app = "Reference app and original README"
+reference = "Compare your implementation with the reference app after completing the lesson."
+prompt = "Codex prompt"
+copy_hint = "Use the copy button in the top-right corner of the block, then paste the full prompt into Codex with your personal working folder open."
+checks = "What to verify"
+run_hint = "Run these commands in your personal working folder. Check the starting conditions first and use the lesson's fixture or live mode as directed."
+readme_run = "Run the app from this folder"
+readme_test = "Automated checks"
+readme_criteria = "**Completion criteria** · "
+next_chapter = "Next chapter"
+languages = "Guide language"
+
+[chapters.ch01-core]
+title = "1 · Core labs"
+description = "Start with a fixed response, then add streaming, saved projects, document artifacts, and work progress."
+
+[chapters.ch02-coding-agent]
+title = "2 · Coding agent"
+description = "Connect a local folder, attach snapshots to hosted runs, and add approvals, tests, Steering, and local patch review."
+
+[chapters.ch03-agent-extensions]
+title = "3 · Agent extensions"
+description = "Add shared approvals, read-only MCP, Skills, delegation, and goals the user can continue."
+
+[chapters.ch04-agent-capstone]
+title = "4 · Capstone"
+description = "Verify opt-in automatic continuation in fixtures, integrate recovery, and send inline feedback on code changes."

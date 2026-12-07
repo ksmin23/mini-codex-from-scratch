@@ -1,0 +1,35 @@
+{
+  "name": "mini-codex-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "test": "tsx --test tests/*.test.tsx tests/support/hosted/capture_support.test.mjs",
+    "test:e2e": "playwright test",
+    "test:e2e:lifecycle": "playwright test --config playwright.lifecycle.config.ts",
+    "test:types": "tsc --project tsconfig.tests.json",
+    "test:e2e:workspace": "playwright test --config playwright.workspace.config.ts",
+    "test:e2e:hosted": "playwright test --config playwright.hosted.config.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-opener": "2.7.3",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@tauri-apps/cli": "^2",
+    "@types/node": "22.20.6",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vite": "^7.3.8"
+  }
+}

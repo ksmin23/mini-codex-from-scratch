@@ -1,0 +1,13 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/schemas/
+.venv/
+__pycache__/
+.env
+.env.*
+!.env.example
+
+# Local browser test reports, traces and failure screenshots
+test-results/
+playwright-report/

@@ -1,0 +1,222 @@
+"""Run from the repository root; HTTP snapshots and SSE share one in-memory service."""
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import sys
+import sqlite3
+from threading import Thread
+from uuid import UUID
+
+# Keep the README's direct-file invocation working, without duplicating modules.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mini_codex_backend.config import Settings, ConfigError, load_settings, api_key
+from mini_codex_backend.options import capabilities
+from mini_codex_backend.storage import Store
+from mini_codex_backend.service import Service, RequestError
+
+ORIGINS = {'http://127.0.0.1:1420', 'tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost'}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def permitted(self):
+        return self.headers.get('Host') == '127.0.0.1:8765' and self.headers.get('Origin') in ORIGINS | {None}
+
+    def reply_headers(self, status):
+        self.send_response(status)
+        origin = self.headers.get('Origin')
+        if origin in ORIGINS:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Cache-Control', 'no-store')
+
+    def reply(self, status, body):
+        data = b'' if status == 204 else json.dumps(body, ensure_ascii=False).encode()
+        self.reply_headers(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.reply(204 if self.permitted() else 403, {})
+
+    def do_GET(self):
+        self.handle_request('GET')
+
+    def do_POST(self):
+        self.handle_request('POST')
+
+    def body(self):
+        if self.headers.get_content_type() != 'application/json':
+            raise RequestError(415, 'invalidInput')
+        try:
+            n = int(self.headers.get('Content-Length', 0))
+            if not 0 < n <= 32000:
+                raise RequestError(413, 'invalidInput')
+            value = json.loads(self.rfile.read(n))
+            if not isinstance(value, dict):
+                raise ValueError()
+            return value
+        except (ValueError, UnicodeError):
+            raise RequestError(400, 'invalidInput') from None
+
+    def handle_request(self, method):
+        try:
+            if not self.permitted():
+                raise RequestError(403, 'accessDenied')
+            if method == 'GET' and self.path == '/api/health':
+                self.reply(503 if self.server.config_error else 200, {
+                    'mode': self.server.mode, 'settings': self.server.service.settings.public(),
+                    'error': self.server.config_error,
+                    'capabilities': capabilities(self.server.service.settings.model)})
+                return
+            if self.server.config_error:
+                raise RequestError(503, 'configInvalid')
+            service = self.server.service
+            if method == 'GET' and self.path == '/api/workspace':
+                self.reply(200, service.workspace())
+                return
+            if method == 'POST':
+                body = self.body()
+                if self.path == '/api/projects':
+                    self.reply(201, service.project(body.get('name')))
+                    return
+                if self.path == '/api/selection':
+                    self.reply(200, service.select(body.get('project_id'), body.get('conversation_id')))
+                    return
+                if self.path == '/api/conversations':
+                    self.reply(201, service.create(body.get('project_id')))
+                    return
+            match = re.fullmatch(r'/api/conversations/([\w-]+)(/runs|/events)?', self.path)
+            if match:
+                cid, suffix = match.groups()
+                if method == 'GET' and not suffix:
+                    self.reply(200, service.snapshot(cid))
+                    return
+                if method == 'GET' and suffix == '/events':
+                    self.events(cid)
+                    return
+                if method == 'POST' and suffix == '/runs':
+                    prompt = body.get('prompt')
+                    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
+                        raise RequestError(400, 'invalidInput')
+                    try:
+                        request_id = str(UUID(body.get('request_id', '')))
+                    except (ValueError, TypeError, AttributeError):
+                        raise RequestError(400, 'invalidInput') from None
+                    if 'options' in body and not isinstance(body['options'], dict):
+                        raise RequestError(400, 'invalidOptions')
+                    self.reply(202, service.start(cid, prompt.strip(), request_id, body.get('options')))
+                    return
+            match = re.fullmatch(r'/api/runs/([\w-]+)(/cancel|/recheck)?', self.path)
+            if match:
+                rid, suffix = match.groups()
+                if method == 'GET' and not suffix:
+                    with service.changed:
+                        self.reply(200, service.get_run(rid).public())
+                    return
+                if method == 'POST' and suffix == '/recheck':
+                    self.reply(200, service.recheck(rid))
+                    return
+                if method == 'POST' and suffix == '/cancel':
+                    self.reply(200, service.cancel(rid))
+                    return
+            raise RequestError(404, 'notFound')
+        except sqlite3.Error:
+            self.close_connection = True
+            self.reply(503, {'error': 'storageFailed'})
+        except RequestError as exc:
+            # Never keep a connection with an unread rejected POST body alive.
+            self.close_connection = True
+            self.reply(exc.status, {'error': exc.code})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def events(self, cid):
+        service = self.server.service
+        service.snapshot(cid)
+        self.reply_headers(200)
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        revision = -1
+        storage_error = False
+        self.close_connection = True
+        try:
+            while True:
+                with service.changed:
+                    snap = service.snapshot(cid)
+                    if snap['revision'] == revision:
+                        service.changed.wait(10)
+                        snap = service.snapshot(cid)
+                if snap['revision'] != revision or snap.get('storage_error', False) != storage_error:
+                    revision = snap['revision']
+                    storage_error = snap.get('storage_error', False)
+                    data = f'id: {revision}\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n'
+                else:
+                    data = ': heartbeat\n\n'
+                self.wfile.write(data.encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fixture', action='store_true')
+    parser.add_argument('--model')
+    parser.add_argument('--request-timeout-seconds', type=float)
+    parser.add_argument('--reasoning-effort')
+    parser.add_argument('--service-tier')
+    parser.add_argument('--sqlite-home')
+    parser.add_argument('--config', type=Path, default=Path.home() / '.mini-codex/config.toml')
+    args = parser.parse_args()
+    error, runner, settings = None, None, Settings()
+    try:
+        settings = load_settings(args.config, args.model, args.request_timeout_seconds,
+                                 effort=args.reasoning_effort, tier=args.service_tier, sqlite_home=args.sqlite_home)
+        if not args.fixture:
+            key = api_key()
+            if not key:
+                raise ConfigError('OPENAI_API_KEY: no backend credential available')
+            from mini_codex_backend.agents import Agents
+            runner = Agents(key, settings)
+    except ConfigError as exc:
+        error = str(exc)
+    try:
+        store = Store(settings.sqlite_home) if error is None else Store()
+        service = Service(settings, runner, store)
+    except (OSError, sqlite3.Error):
+        error = 'sqlite_home: cannot open writable SQLite storage (directory, permissions, schema or database). Check the configured path.'
+        service = Service(settings, runner, Store())
+    with ThreadingHTTPServer(('127.0.0.1', 8765), Handler) as server:
+        server.service = service
+        server.daemon_threads = True
+        server.config_error = error
+        server.mode = 'fixture' if args.fixture else 'agents'
+        if not error:
+            server.service.restore()
+            def reconcile_pending():
+                import time
+                while True:
+                    time.sleep(3)
+                    with server.service.changed:
+                        ids = [r.id for r in server.service.runs.values()
+                               if r.status in {'unknown', 'waiting_action', 'running', 'cancelling'} and r.recovery_state != 'current' and r.session_id]
+                    for rid in ids:
+                        server.service.recheck(rid)
+            Thread(target=reconcile_pending, daemon=True).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == '__main__':
+    main()

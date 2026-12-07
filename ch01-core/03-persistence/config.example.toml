@@ -1,0 +1,12 @@
+# Copy to ~/.mini-codex/config.toml. Restart the backend after editing.
+model = "gpt-6-astra"
+# Omit reasoning effort for the model default. Reviewed: low, medium, high, xhigh, max.
+# model_reasoning_effort = "medium"
+# auto, default, fast (fast maps to the API priority policy).
+service_tier = "auto"
+
+# SQLite 디렉터리. 생략 시 ~/.mini-codex. 사용자 데이터와 실습 데이터를 분리한다.
+# sqlite_home = "/absolute/path/to/mini-codex-data"
+
+[mini_codex]
+request_timeout_seconds = 45

@@ -1,0 +1,53 @@
+# Copy to ~/.mini-codex/config.toml. Restart the backend after editing.
+model = "gpt-6-astra"
+# Omit reasoning effort for the model default. Reviewed: low, medium, high, xhigh, max.
+# model_reasoning_effort = "medium"
+# auto, default, fast (fast maps to the API priority policy).
+service_tier = "auto"
+
+# Codex-compatible supported subset, applied to explicit hosted coding exercises.
+# API mapping: review="auto_review". No manual approval or bypass mode.
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+
+# SQLite 디렉터리. 생략 시 ~/.mini-codex. 사용자 데이터와 실습 데이터를 분리한다.
+# sqlite_home = "/absolute/path/to/mini-codex-data"
+
+[mini_codex]
+request_timeout_seconds = 45
+
+# Session creation only. false selects blocking compaction; it does not disable it.
+# Restart the backend and start a new chat to change an existing session's mode.
+[mini_codex.compaction]
+async = true
+
+# Mini-Codex extension (not a Codex common key).
+# Only managed hosted execution is supported for explicitly selected snapshots.
+[mini_codex.execution]
+environment = "openai_hosted"
+
+# App extension. Snapshotted per new Run; restart after changing the file.
+# Limits are observed/cancellation thresholds, not exact billing guarantees.
+[mini_codex.budget]
+enabled = true
+run_timeout_seconds = 600
+approval_wait_timeout_seconds = 120
+run_token_limit = 160000
+session_token_limit = 240000
+session_spend_limit_cents = 100
+max_session_inputs = 20
+
+# Optional, anonymous read-only MCP. Registration does not select it in a chat.
+# Uncomment all lines together, restart the backend, then select Tools & Skills.
+# Only this server and search tool are supported in the first MCP lab.
+# [mcp_servers.openai_docs]
+# url = "https://developers.openai.com/mcp"
+# enabled = true
+# enabled_tools = ["search_openai_docs"]
+
+# Optional reviewed documentation Skill (restart backend after editing).
+# Use the absolute SKILL.md path from this repository, not its directory.
+# Also enable/select the openai_docs MCP registration above in Tools & Skills.
+# [[skills.config]]
+# path = "/absolute/path/to/mini-codex-app/examples/skills/docs-research/SKILL.md"
+# enabled = true

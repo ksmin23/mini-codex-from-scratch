@@ -1,0 +1,65 @@
+name: Publish Mini-Codex guide to GitHub Pages
+
+on:
+  push:
+    tags:
+      - 'mini-codex-pages-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mini-codex-github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      pages: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Verify the release belongs to the tutorial branch
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Read the Pages base path
+        id: pages
+        uses: actions/configure-pages@v5
+      - name: Build the fixture demo ZIP and guide
+        env:
+          MINI_CODEX_PAGES_BASE: ${{ steps.pages.outputs.base_path }}
+        run: |
+          python3.12 scripts/build_demo_zip.py
+          npm ci --prefix site
+          python3.12 site/build.py --target pages --pages-base "$MINI_CODEX_PAGES_BASE" --include-preview-locales
+      - name: Check the publishable files
+        run: |
+          test -f site/dist/pages/.nojekyll
+          test -f site/dist/pages/desktop/index.html
+          test -f site/dist/pages/en/index.html
+          cmp dist/education/mini-codex-complete-macos-arm64.zip site/dist/pages/downloads/mini-codex-complete-macos-arm64.zip
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site/dist/pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy the verified Pages artifact
+        id: publish
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,11 @@
+# Unified patches intentionally contain a single space on blank context lines.
+labs/01-streaming-chat/changes.patch -whitespace
+labs/01-execution-options/changes.patch -whitespace
+labs/02-persistence/changes.patch -whitespace
+labs/02-ux/changes.patch -whitespace
+labs/02-steering/changes.patch -whitespace
+labs/02-compaction/changes.patch -whitespace
+labs/03-artifacts/changes.patch -whitespace
+labs/04-work-progress/changes.patch -whitespace
+
+labs/coding-workspace/changes.patch -whitespace

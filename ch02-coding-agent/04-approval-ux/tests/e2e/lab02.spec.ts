@@ -1,0 +1,38 @@
+import { test, expect } from '@playwright/test';
+import { labels, openChat, send, createProject, chooseProject } from './helpers';
+const API='http://127.0.0.1:8765/api';
+
+test('LAB02-01/02: empty project, selected project chat, history and selection survive reload', async ({page,request},info)=>{
+  const locale=info.project.use.locale!; const t=labels(locale);
+  await openChat(page,locale);
+  const name=`Lab02 ${info.project.name}`;
+  await createProject(page,name,locale);
+  await expect(page.getByRole('button',{name:`▱ ${name}`,exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByText(t.noConversations,{exact:true})).toBeVisible();
+  await send(page,'프로젝트 대화 이력',locale);
+  await expect(page.locator('article').getByRole('status')).toContainText(t.completed);
+  const cid=await page.evaluate(()=>localStorage.getItem('mini-codex-conversation'));
+  const rid=await page.locator('article').getAttribute('data-run-id');
+  const snap=await (await request.get(`${API}/conversations/${cid}`)).json();
+  expect(snap.project_id).not.toBeNull(); expect(snap.messages).toHaveLength(1);
+  await page.getByRole('button',{name:t.newChat,exact:true}).click();
+  await expect(page.locator('article')).toHaveCount(0);
+  await send(page,'두 번째 대화',locale);
+  await expect(page.locator('article').getByRole('status')).toContainText(t.completed);
+  await expect(page.getByRole('navigation',{name:t.conversations}).getByRole('button').first()).toHaveAccessibleName('두 번째 대화');
+  await page.getByRole('navigation',{name:t.conversations}).locator(`button[data-conversation-id="${cid}"]`).click();
+  await expect(page.locator('article')).toHaveAttribute('data-run-id',rid!);
+  await page.reload();
+  await expect(page.locator('article')).toHaveCount(1);
+  await expect(page.getByRole('button',{name:`▱ ${name}`,exact:true})).toHaveAttribute('aria-pressed','true');
+  await chooseProject(page,null,locale);
+  await expect(page.locator('article')).toHaveCount(0);
+  await chooseProject(page,name,locale);
+  await page.getByRole('navigation',{name:t.conversations}).locator(`button[data-conversation-id="${cid}"]`).click();
+  await send(page,'이어서 질문',locale);
+  await expect(page.locator('article')).toHaveCount(2);
+  await expect(page.locator('article').last().getByRole('status')).toContainText(t.completed);
+  await expect(page.getByRole('navigation',{name:t.conversations}).getByRole('button').first()).toHaveAccessibleName('프로젝트 대화 이력');
+  const stored=await (await request.get(`${API}/workspace`)).json();
+  expect(stored.selection).toEqual({project_id:snap.project_id,conversation_id:cid});
+});

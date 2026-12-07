@@ -1,0 +1,13 @@
+{
+  "language": "Language",
+  "newChat": "New chat",
+  "chat": "New conversation",
+  "heading": "What can I help you with?",
+  "exampleChat": "Try a question",
+  "chatPrompt": "Explain how a coding agent uses tools in two sentences.",
+  "placeholder": "Write a message",
+  "send": "Send",
+  "fixture": "Sample responses",
+  "runFailed": "The request failed. Check the backend terminal and try again.",
+  "linkFailed": "Could not open the link. Please try again."
+}

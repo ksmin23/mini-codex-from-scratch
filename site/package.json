@@ -1,0 +1,12 @@
+{
+  "name": "mini-codex-guide",
+  "private": true,
+  "scripts": {
+    "build": "python3.12 build.py",
+    "test": "node --test verify.mjs"
+  },
+  "devDependencies": {
+    "mystmd": "1.14.0",
+    "playwright": "1.60.0"
+  }
+}

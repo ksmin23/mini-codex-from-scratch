@@ -1,0 +1,20 @@
+default_locale = "ko"
+repository = "https://github.com/ksmin23/mini-codex-from-scratch"
+source_branch = "main"
+pages_base = "/mini-codex-from-scratch"
+
+[[chapters]]
+path = "ch01-core"
+stages = ["00-starter", "01-streaming-chat", "02-execution-options", "03-persistence", "04-navigation-steering-compaction", "05-document-artifacts", "06-work-progress"]
+
+[[chapters]]
+path = "ch02-coding-agent"
+stages = ["01-workspace-snapshots", "02-hosted-snapshots", "03-coding-execution", "04-approval-ux", "05-steering-local-patch"]
+
+[[chapters]]
+path = "ch03-agent-extensions"
+stages = ["01-shared-approval", "02-readonly-mcp", "03-skills", "04-long-work-foundation", "05-readonly-delegation", "06-persistent-goals"]
+
+[[chapters]]
+path = "ch04-agent-capstone"
+stages = ["01-g2-validation", "02-long-work-integration", "03-inline-change-feedback"]

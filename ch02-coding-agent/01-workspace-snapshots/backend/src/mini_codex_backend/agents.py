@@ -1,0 +1,309 @@
+"""Direct managed Agents API: durable text, hosted files, and public tool observations."""
+import time
+from .service import TERMINAL, now
+import sqlite3
+from .options import agent_options
+from .hosted import HostedDocuments,HandoffError
+from .progress import AgentProgress
+
+
+class SettingsApplyError(Exception):
+    pass
+
+
+class CompactionSettingsError(SettingsApplyError):
+    pass
+
+
+class TurnText:
+    def __init__(self):
+        self.id = None
+        self.parts = {}
+        self.done = set()
+        self.seen = set()
+
+    @property
+    def text(self):
+        return '\n\n'.join(self.parts[k] for k in sorted(self.parts))
+
+    def accept(self, event):
+        if not event['type'].startswith('agent.session.turn.'):
+            return None
+        if not self.id:
+            self.id = event.get('turn_id')
+        if event.get('turn_id') != self.id or event['event_id'] in self.seen:
+            return None
+        self.seen.add(event['event_id'])
+        kind = event['type'].removeprefix('agent.session.turn.')
+        if kind in ('output_text.delta', 'output_text.done'):
+            key = (event['output_index'], event['content_index'])
+            if kind.endswith('.done'):
+                self.parts[key] = event['text']
+                self.done.add(key)
+            elif key not in self.done:
+                self.parts[key] = self.parts.get(key, '') + event['delta']
+        return kind if kind in TERMINAL else None
+
+
+class Agents(HostedDocuments,AgentProgress):
+    def __init__(self, key, settings):
+        from openai import OpenAI
+        self.client = OpenAI(api_key=key, timeout=settings.request_timeout_seconds, max_retries=0)
+        self.api = self.client.beta.agents.sessions
+        self.settings = settings
+
+    def run(self, service, run):
+        from openai import APIStatusError
+        try:
+            self.execute(service, run)
+        except sqlite3.Error:
+            raise
+        except HandoffError:
+            service.update(run,status='failed',error='documentHandoffFailed')
+        except CompactionSettingsError:
+            service.update(run, status='failed', error='compactionNewSession')
+        except SettingsApplyError:
+            service.update(run, status='failed', error='settingsFailed')
+        except APIStatusError as exc:
+            # A rejected input is different from an unconfirmed submission.
+            rejected = 400 <= exc.status_code < 500 and exc.status_code != 408 and not run.turn_id
+            service.update(run, status='failed' if rejected else 'unknown',
+                           error='runFailed' if rejected else 'remoteUnknown')
+        except Exception:
+            service.update(run, status='unknown', error='remoteUnknown')
+
+    def execute(self, service, run):
+        previous = service.snapshot(run.conversation_id)['runs'][:-1]
+        sid,messages,environment = self.document_input(service,run,previous)
+        if run.stop.is_set():
+            service.update(run, status='cancelled')
+            return
+        baseline = set()
+        if sid:
+            service.update(run, session_id=sid)
+            try:
+                self.api.update(sid, agent=agent_options(run.settings))
+                if not self.confirm_settings(service, run, require_idle=True):
+                    raise SettingsApplyError()
+                self.install_attachments(service,run)
+                baseline = {t.id for t in self.api.turns.list(sid)}
+            except (sqlite3.Error, CompactionSettingsError,HandoffError):
+                raise
+            except Exception:
+                raise SettingsApplyError() from None
+            if run.stop.is_set():
+                service.update(run, status='cancelled')
+                return
+            service.update(run, baseline_turn_ids=sorted(baseline), submission_state='submitting')
+            events = self.api.stream(sid, input=messages, idempotency_key=run.id)
+        else:
+            service.update(run, submission_state='submitting')
+            events = self.api.create(agent=agent_options(run.settings, creating=True),
+                                     environment=environment, input=messages, stream=True)
+        text = TurnText()
+        status = None
+        try:
+            with events as stream:
+                for item in stream:
+                    e = item.to_dict()
+                    sid = sid or e.get('session_id') or e.get('session', {}).get('id')
+                    if sid and not run.session_id:
+                        service.update(run, session_id=sid)
+                        # Creation already submitted input; observation failure is not input failure.
+                        try:
+                            self.confirm_settings(service, run)
+                        except sqlite3.Error:
+                            raise
+                        except Exception:
+                            pass
+                    if e.get('turn_id') in baseline:
+                        continue
+                    status = text.accept(e)
+                    if text.id and run.environment_type=='openai_hosted' and run.attachment_upload_state=='pending':
+                        service.update(run,attachment_upload_state='installed')
+                    if text.id:
+                        service.update(run, turn_id=text.id, text=text.text, submission_state='submitted',
+                                       last_confirmed_status=status or 'running', last_checked_at=now())
+                    service.observe_progress(run,e)
+                    if run.stop.is_set() and run.turn_id:
+                        self.send_cancel(run)
+                    if status:
+                        break
+                    if e['type'] == 'agent.session.requires_action':
+                        service.update(run, status='waiting_action', error='actionRequired',
+                                       last_confirmed_status='waiting_action', last_checked_at=now())
+                        return
+        except sqlite3.Error:
+            raise
+        except Exception:
+            # A stream error does not prove the remote work failed. Reconcile first.
+            if not run.session_id:
+                raise
+        if not status or (status == 'completed' and not run.text):
+            status = self.recover(service, run, baseline)
+        self.reconcile_steering(service,run)
+        self.collect_progress(service,run)
+        service.update(run, status=status, last_confirmed_status=status if status != 'unknown' else run.last_confirmed_status,
+                       last_checked_at=now() if status != 'unknown' else run.last_checked_at, error='runFailed' if status == 'failed' else
+                       'remoteUnknown' if status == 'unknown' else None)
+        if status=='completed' and run.environment_type=='openai_hosted':service.refresh_artifacts(run.id)
+
+    def confirm_settings(self, service, run, require_idle=False):
+        session = self.api.retrieve(run.session_id)
+        data = session.to_dict()
+        if require_idle and data.get('status') != 'idle':
+            return False
+        environment=data.get('environment') or {}
+        if isinstance(environment,dict) and environment.get('type')=='openai_hosted':
+            service.update(run,environment_type='openai_hosted',environment_id=environment.get('id'),
+                           attachment_upload_state=run.attachment_upload_state)
+        agent = data.get('agent', {})
+        if not isinstance(agent, dict):
+            return False
+        reasoning = agent.get('reasoning') or {}
+        observed = {'model': agent.get('model'), 'model_reasoning_effort': reasoning.get('effort'),
+                    'service_tier': agent.get('service_tier')}
+        compaction = agent.get('compaction') or {}
+        actual_async = compaction.get('async') if isinstance(compaction, dict) else None
+        observed['compaction_async'] = actual_async if type(actual_async) is bool else None
+        # Store only safe, expected configuration fields, never the entire session.
+        if not isinstance(observed['model'], str) or not isinstance(observed['service_tier'], str):
+            return False
+        requested = agent_options(run.settings)
+        matches = observed['model'] == requested['model'] and observed['service_tier'] == requested['service_tier']
+        effort = run.settings['model_reasoning_effort']
+        matches = matches and (effort is None or observed['model_reasoning_effort'] == effort)
+        compact_matches = ('compaction_async' not in run.settings or
+                           type(actual_async) is bool and actual_async == run.settings['compaction_async'])
+        matches = matches and compact_matches
+        service.update(run, confirmed_settings=observed, settings_status='confirmed' if matches else 'mismatch')
+        # The locked API only exposes the effective mode, not a compaction occurrence event/counter.
+        # Never interpret a setting, token count, or successful answer as proof of compaction.
+        if require_idle and not compact_matches:
+            raise CompactionSettingsError()
+        return matches
+
+    def recover(self, service, run, baseline):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if run.stop.is_set():
+                self.send_cancel(run)
+            for turn in self.api.turns.list(run.session_id):
+                if turn.id in baseline or turn.subagent_id or (run.turn_id and run.turn_id != turn.id):
+                    continue
+                service.update(run, turn_id=turn.id)
+                if turn.status in TERMINAL:
+                    texts = []
+                    items=[]
+                    for item in self.api.items.list(run.session_id, order='asc'):
+                        data = item.to_dict()
+                        items.append(data)
+                        if data.get('turn_id') == turn.id and data.get('role') == 'assistant':
+                            texts.extend(p['text'] for p in data.get('content', [])
+                                         if p.get('type') == 'output_text')
+                    if texts:
+                        service.update(run, text='\n\n'.join(texts))
+                    self.collect_progress(service,run,items)
+                    return turn.status
+            time.sleep(.5)
+        return 'unknown'
+
+    def reconcile(self, service, run):
+        """Query only. An uncertain submission is never converted into a new input."""
+        if not run.session_id:
+            service.update(run, status='unknown', error='submissionUnknown', recovery_state='unresolved')
+            return
+        try:
+            self.reconcile_steering(service,run)
+            data = self.api.retrieve(run.session_id).to_dict()
+            turns = [t for t in self.api.turns.list(run.session_id)
+                     if not t.subagent_id and (t.id == run.turn_id if run.turn_id else t.id not in run.baseline_turn_ids)]
+            if len(turns) != 1:
+                service.update(run, status='unknown', error='submissionUnknown', recovery_state='unresolved')
+                return
+            turn = turns[0]
+            texts = []
+            items=[]
+            for item in self.api.items.list(run.session_id, order='asc'):
+                row = item.to_dict()
+                items.append(row)
+                if row.get('turn_id') == turn.id and row.get('role') == 'assistant':
+                    texts.extend(p['text'] for p in row.get('content', []) if p.get('type') == 'output_text')
+            waiting = data.get('status') == 'requires_action'
+            status = turn.status if turn.status in TERMINAL else 'waiting_action' if waiting else 'running'
+            service.update(run, turn_id=turn.id, text='\n\n'.join(texts) or run.text, status=status,
+                           submission_state='submitted', last_confirmed_status=status, last_checked_at=now(),
+                           recovery_state='confirmed', error='actionRequired' if waiting else 'runFailed' if status == 'failed' else None)
+            self.collect_progress(service,run,items)
+            if run.stop.is_set() and status not in TERMINAL:
+                self.send_cancel(run)
+            if status=='completed' and run.environment_type=='openai_hosted':service.refresh_artifacts(run.id)
+        except sqlite3.Error:
+            raise
+        except Exception:
+            service.update(run, status='unknown', error='remoteUnknown', recovery_state='unreachable')
+
+    def send_cancel(self, run):
+        if run.session_id and run.turn_id:
+            turns = list(self.api.turns.list(run.session_id))
+            active = [t for t in turns if not t.subagent_id and t.status not in TERMINAL]
+            if len(active) != 1 or active[0].id != run.turn_id:
+                return
+            self.api.events.create(run.session_id, events=[{'type': 'agent.session.input.cancel'}],
+                                   idempotency_key=run.id + '-cancel')
+
+    def cancel(self, service, run):
+        try:
+            self.send_cancel(run)
+            if run.session_id and run.turn_id:
+                status = self.recover(service, run, set())
+                service.update(run, status=status, last_confirmed_status=status if status != 'unknown' else run.last_confirmed_status,
+                       last_checked_at=now(), error='remoteUnknown' if status == 'unknown' else None)
+        except Exception:
+            service.update(run, error='cancelUnconfirmed')
+
+    def steer(self, service, run, message):
+        # Preflight is advisory: there is no target-Turn input field in this SDK.
+        session = self.api.retrieve(run.session_id)
+        turns = list(self.api.turns.list(run.session_id))
+        target = next((t for t in turns if t.id == run.turn_id and not t.subagent_id), None)
+        baseline = [i.id for i in self.api.items.list(run.session_id, order='asc') if i.id]
+        with service.changed:
+            if run.status != 'running' or run.cancel_requested or session.status == 'requires_action' or not target or target.status in TERMINAL:
+                service.message_update(message, delivery_state='not_sent', error='steerEnded', delivery_checked_at=now())
+                return
+            service.message_update(message, baseline_item_ids=baseline, delivery_state='sending',
+                                   attempts=[{'at':now(), 'outcome':'started'}])
+        try:
+            self.api.events.create(run.session_id, idempotency_key=message['submission_key'], events=[{
+                'type': 'agent.session.input.message',
+                'input': [{'role':'user','content':[{'type':'input_text','text':message['text']}]}]}])
+        except Exception as exc:
+            from openai import APIStatusError
+            rejected = isinstance(exc, APIStatusError) and 400 <= exc.status_code < 500 and exc.status_code != 408
+            service.message_update(message, delivery_state='failed' if rejected else 'unknown',
+                                   error='steerRejected' if rejected else 'steerUnknown', delivery_checked_at=now(),
+                                   attempts=[{**message['attempts'][0], 'outcome':'rejected' if rejected else 'unknown'}])
+            return
+        service.message_update(message, delivery_state='accepted', delivery_checked_at=now(),
+                               attempts=[{**message['attempts'][0], 'outcome':'accepted'}])
+        self.reconcile_steering(service, run)
+        if run.cancel_requested and message.get('actual_turn_id') == run.turn_id:
+            self.cancel(service,run)
+
+    def reconcile_steering(self, service, run):
+        messages = [m for m in service.steering_messages(run)
+                    if m['delivery_state'] in ('accepted','unknown') and not m['actual_turn_id']]
+        if not messages:
+            return
+        items = [i.to_dict() for i in self.api.items.list(run.session_id, order='asc')]
+        used = {m.get('actual_item_id') for m in service.snapshot(run.conversation_id)['messages']}
+        for m in messages:
+            matches = [i for i in items if i.get('role')=='user' and i.get('id') and
+                       i['id'] not in m.get('baseline_item_ids',[]) and i['id'] not in used and
+                       ''.join(p.get('text','') for p in i.get('content',[]) if p.get('type')=='input_text') == m['text']]
+            # Unique post-baseline user item establishes delivery, never semantic incorporation.
+            if len(matches)==1:
+                service.link_steering(run,m,matches[0]); used.add(matches[0]['id'])
+            else:
+                service.message_update(m, delivery_checked_at=now())

@@ -1,0 +1,5 @@
+# Copy to ~/.mini-codex/config.toml. Restart the backend after editing.
+model = "gpt-6-astra"
+
+[mini_codex]
+request_timeout_seconds = 45

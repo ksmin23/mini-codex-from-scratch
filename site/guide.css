@@ -1,0 +1,32 @@
+article a[href$="/downloads/mini-codex-complete-macos-arm64.zip"] {
+  display: inline-block;
+  padding: 0.6rem 0.95rem;
+  border-radius: 0.45rem;
+  background: #0c594d;
+  color: #fff;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+article a[href$="/downloads/mini-codex-complete-macos-arm64.zip"]:hover {
+  background: #084437;
+  text-decoration: underline;
+}
+
+article button.myst-code-copy-icon {
+  opacity: 1;
+}
+
+.myst-code-copy-icon[aria-pressed="true"] {
+  color: var(--myst-color-success);
+}
+
+.guide-prompt .myst-code-body {
+  padding-inline-end: 2.75rem;
+}
+
+.guide-prompt pre code {
+  /* MyST sets white-space: pre inline. Keep paragraph breaks when wrapping. */
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+}

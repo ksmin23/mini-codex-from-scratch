@@ -1,0 +1,4 @@
+[mcp_servers.openai_docs]
+url = "https://developers.openai.com/mcp"
+enabled = true
+enabled_tools = ["search_openai_docs"]
